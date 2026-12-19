@@ -1,0 +1,110 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>render</title>
+<style>html,body{margin:0;background:#fff}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="log" style="position:fixed;left:8px;top:8px;font:12px system-ui;color:#555"></div>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const q = new URLSearchParams(location.search);
+const MODEL = q.get('model') || 'model_color.glb';
+const SIZE = parseInt(q.get('size') || '1500', 10);
+const log = (t) => { document.getElementById('log').textContent = t; };
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(24, 1, 0.01, 1000);
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(SIZE, SIZE);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.setClearAlpha(0);
+document.body.appendChild(renderer.domElement);
+
+// IBL: without an environment map metals render pitch black and everything looks dim
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.85;
+
+const hemi = new THREE.HemisphereLight(0xffffff, 0x8c99aa, 0.55); scene.add(hemi);
+const key = new THREE.DirectionalLight(0xffffff, 2.1); key.position.set(3, -4, 5); scene.add(key);
+const fill = new THREE.DirectionalLight(0xffffff, 0.65); fill.position.set(-4, 3, 1); scene.add(fill);
+const rim = new THREE.DirectionalLight(0xffffff, 0.5); rim.position.set(1, 4, -3); scene.add(rim);
+
+const loader = new GLTFLoader();
+loader.setMeshoptDecoder(MeshoptDecoder);
+
+const mats = [];
+const VIEWS = 6;
+
+loader.load(MODEL, async (gltf) => {
+  const root = gltf.scene;
+  scene.add(root);
+  root.traverse(o => { if (o.isMesh) mats.push(o.material); });
+
+  const box = new THREE.Box3().setFromObject(root);
+  const size = box.getSize(new THREE.Vector3());
+  const c = box.getCenter(new THREE.Vector3());
+  const d = Math.max(size.x, size.y, size.z);
+
+  // auto zoom: fit the whole bounding sphere of the largest extent
+  const fov = THREE.MathUtils.degToRad(camera.fov);
+  const dist = (d / 2) / Math.tan(fov / 2) * 1.15;
+
+  const white = (on) => {
+    for (const m of mats) {
+      if (m.userData.map === undefined) m.userData.map = m.map;
+      if (on) {
+        m.map = null; m.color.set(0xb4b4b4); m.roughness = 0.6; m.metalness = 0.0;
+      } else {
+        // cloth/leather are not metal: a full-metal factor turns the coat pitch black
+        m.map = m.userData.map; m.color.set(0xffffff); m.roughness = 0.9; m.metalness = 0.2;
+      }
+      m.needsUpdate = true;
+    }
+  };
+
+  const send = (name, blob) => fetch('/save?name=' + name, { method: 'POST', body: blob });
+
+  for (const [tag, isWhite] of [['tex', false], ['white', true]]) {
+    white(isWhite);
+    hemi.intensity = isWhite ? 0.28 : 0.7;
+    key.intensity = isWhite ? 1.35 : 2.35;
+    fill.intensity = isWhite ? 0.4 : 0.65;
+    rim.intensity = isWhite ? 0.3 : 0.5;
+    scene.environmentIntensity = isWhite ? 0.6 : 0.98;
+    renderer.toneMappingExposure = isWhite ? 0.92 : 1.1;
+
+    for (let i = 0; i < VIEWS; i++) {
+      const az = THREE.MathUtils.degToRad(i * (360 / VIEWS) + 90);
+      const el = THREE.MathUtils.degToRad(2);
+      camera.position.set(c.x + dist * Math.cos(el) * Math.sin(az),
+                          c.y + dist * Math.sin(el),
+                          c.z + dist * Math.cos(el) * Math.cos(az));
+      camera.lookAt(c);
+      camera.updateMatrixWorld();
+      renderer.render(scene, camera);
+      const blob = await new Promise(res => renderer.domElement.toBlob(res, 'image/png'));
+      await send(tag + '_' + i, blob);
+      log(tag + ' ' + i);
+    }
+  }
+  white(false);
+  log('DONE');
+}, undefined, (e) => log('ERROR ' + e));
+</script>
+</body></html>

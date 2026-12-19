@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>__TITLE__</title>
+<style>
+  html,body{margin:0;background:#eef1f5;font:13px/1.3 system-ui,sans-serif}
+  #stage{position:relative}
+  canvas{display:block}
+  .label{position:absolute;font:12px/1.2 ui-monospace,monospace;color:#123;
+         background:#ffffffd9;padding:2px 6px;border-radius:3px;
+         max-width:__LABELW__px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .miss{position:absolute;display:flex;align-items:center;justify-content:center;
+        font:12px ui-monospace,monospace;color:#a11;background:#fff}
+  #status{position:fixed;left:8px;bottom:8px;font:12px ui-monospace,monospace;color:#333}
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="stage"><div id="status">Booting</div></div>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const MODELS = __MODELS__;
+const COLS = __COLS__, CELL = __CELL__, GAP = __GAP__;
+const ROWS = Math.ceil(MODELS.length / COLS);
+const W = COLS * CELL + (COLS - 1) * GAP;
+const H = ROWS * CELL + (ROWS - 1) * GAP;
+
+const status = document.getElementById('status');
+const stage = document.getElementById('stage');
+stage.style.width = W + 'px';
+stage.style.height = H + 'px';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+renderer.setScissorTest(true);
+renderer.setClearColor(0xffffff, 1);
+stage.insertBefore(renderer.domElement, status);
+
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.95;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8c99aa, 0.6));
+const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(3, -4, 5); scene.add(key);
+const fill = new THREE.DirectionalLight(0xffffff, 0.7); fill.position.set(-4, 3, 1); scene.add(fill);
+const rim = new THREE.DirectionalLight(0xffffff, 0.5); rim.position.set(1, 4, -3); scene.add(rim);
+
+const camera = new THREE.PerspectiveCamera(26, 1, 0.01, 5000);
+const loader = new GLTFLoader();
+loader.setMeshoptDecoder(MeshoptDecoder);
+
+function cellBox(i) {
+  const col = i % COLS, row = Math.floor(i / COLS);
+  return {
+    x: col * (CELL + GAP),
+    y: H - (row + 1) * CELL - row * GAP,   // WebGL origin is bottom-left
+    row, col,
+  };
+}
+
+function label(text, i) {
+  const { x, row } = cellBox(i);
+  const d = document.createElement('div');
+  d.className = 'label';
+  d.textContent = text;
+  d.style.left = (x + 8) + 'px';
+  d.style.top = (row * (CELL + GAP) + 8) + 'px';
+  stage.appendChild(d);
+}
+
+let done = 0;
+status.textContent = `Loading 0/${MODELS.length}`;
+
+for (let i = 0; i < MODELS.length; i++) {
+  const name = MODELS[i];
+  const { x, y } = cellBox(i);
+  try {
+    const gltf = await loader.loadAsync(name);
+    const root = gltf.scene;
+    scene.add(root);
+
+    const box = new THREE.Box3().setFromObject(root);
+    const size = box.getSize(new THREE.Vector3());
+    const c = box.getCenter(new THREE.Vector3());
+    const d = Math.max(size.x, size.y, size.z) || 1;
+    const fov = THREE.MathUtils.degToRad(camera.fov);
+    const dist = (d / 2) / Math.tan(fov / 2) * 1.12;
+    const az = THREE.MathUtils.degToRad(35), el = THREE.MathUtils.degToRad(8);
+    camera.position.set(c.x + dist * Math.cos(el) * Math.sin(az),
+                        c.y + dist * Math.sin(el),
+                        c.z + dist * Math.cos(el) * Math.cos(az));
+    camera.lookAt(c);
+    camera.updateMatrixWorld();
+
+    renderer.setViewport(x, y, CELL, CELL);
+    renderer.setScissor(x, y, CELL, CELL);
+    renderer.render(scene, camera);
+
+    scene.remove(root);
+    root.traverse(o => {
+      if (o.isMesh) {
+        o.geometry?.dispose();
+        [].concat(o.material).forEach(m => { m.map?.dispose(); m.dispose(); });
+      }
+    });
+  } catch (e) {
+    console.error(name, e);
+    const box = document.createElement('div');
+    box.className = 'miss';
+    box.style.left = x + 'px';
+    box.style.top = (H - y - CELL) + 'px';
+    box.style.width = CELL + 'px';
+    box.style.height = CELL + 'px';
+    box.textContent = 'failed: ' + name;
+    stage.appendChild(box);
+  }
+  label(name.replace(/^asset_(\d+)_.*$/, '#$1'), i);
+  done++;
+  status.textContent = `Loading ${done}/${MODELS.length}`;
+  await new Promise(r => requestAnimationFrame(r));
+}
+
+status.textContent = 'Ready';
+</script>
+</body>
+</html>
